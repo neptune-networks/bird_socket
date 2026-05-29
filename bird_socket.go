@@ -1,6 +1,7 @@
 package birdsocket
 
 import (
+	"bytes"
 	"net"
 	"regexp"
 	"strings"
@@ -17,7 +18,16 @@ func init() {
 	// on the numeric code.
 
 	// https://gitlab.nic.cz/labs/bird/-/blob/master/doc/reply_codes
-	birdReturnCodeRegex = regexp.MustCompile(`(?m)^([089]\d{3})`)
+	//
+	// The terminator code is always the LAST line of the reply, so this
+	// regex is only ever applied to the last line of the accumulated
+	// buffer (see containsActionCompletedCode). It must not be applied
+	// to arbitrary chunks: a read boundary can land mid-line such that
+	// a chunk begins with bytes like "8726 up ..." (a protocol or table
+	// name containing digits), which would otherwise false-match and
+	// cause the read loop to exit early with a truncated reply.
+	// See: https://github.com/czerwonk/bird_socket/issues/5
+	birdReturnCodeRegex = regexp.MustCompile(`^([089]\d{3})`)
 }
 
 // BirdSocket encapsulates communication with Bird routing daemon
@@ -111,12 +121,30 @@ func (s *BirdSocket) readFromSocket(conn net.Conn) ([]byte, error) {
 		}
 
 		b = append(b, buf[:n]...)
-		done = containsActionCompletedCode(buf[:n])
+		done = containsActionCompletedCode(b)
 	}
 
 	return b, nil
 }
 
+// containsActionCompletedCode reports whether the accumulated reply
+// buffer ends with a BIRD terminator line. BIRD always sends the
+// terminator as the final line of a reply, so we inspect only the last
+// line of the buffer. Inspecting arbitrary chunks (or arbitrary line
+// starts via multiline mode) yields false positives whenever a chunk
+// boundary lands mid-line ahead of digits — for example inside a
+// protocol or table name that contains digits.
 func containsActionCompletedCode(b []byte) bool {
-	return birdReturnCodeRegex.Match(b)
+	return birdReturnCodeRegex.Match(lastLine(b))
+}
+
+// lastLine returns the final line of b, ignoring any trailing newlines.
+// It returns an empty slice when b contains no non-newline bytes.
+func lastLine(b []byte) []byte {
+	end := len(b)
+	for end > 0 && (b[end-1] == '\n' || b[end-1] == '\r') {
+		end--
+	}
+	start := bytes.LastIndexByte(b[:end], '\n') + 1
+	return b[start:end]
 }

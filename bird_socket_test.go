@@ -109,6 +109,29 @@ func TestTruncatedBirdShowStatus(t *testing.T) {
 	assert.True("'show status' successfully completed", completed, t)
 }
 
+// TestChunkBoundaryDigitFalsePositive is a regression test for
+// https://github.com/czerwonk/bird_socket/issues/5
+//
+// When a read chunk boundary lands mid-line such that the chunk begins
+// with four digits matching [089]\d{3} (e.g. a protocol or table name
+// containing digits like "8726 up 2026-04-27 ..."), the old check
+// matched (?m)^([089]\d{3}) at offset 0 of the chunk and incorrectly
+// returned true, causing the socket read loop to exit early and
+// silently return a truncated reply. The terminator line is always the
+// last line of the reply, so a correct check only inspects the last
+// line of the accumulated buffer.
+func TestChunkBoundaryDigitFalsePositive(t *testing.T) {
+	// Simulates a chunk whose first bytes are the middle of a continuation
+	// line: a peer name containing digits followed by routine columns.
+	// There is no terminator line in this fragment.
+	chunk := []byte("8726 up 2026-04-27 11:38:28  Established   \n" +
+		"1006-  Description: peering session\n" +
+		"1006-  BGP state:          Established\n")
+	completed := containsActionCompletedCode(chunk)
+
+	assert.False("digit-prefixed chunk must not be treated as terminator", completed, t)
+}
+
 func TestExitCodes(t *testing.T) {
 	testCases := []struct {
 		out string
